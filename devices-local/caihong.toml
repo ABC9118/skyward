@@ -1,0 +1,133 @@
+# =============================================================================
+# Skyward 设备配置 —— OnePlus Pad Pro (OPD2404 / caihong / SM8650 pineapple)
+# 原始整理：青芜ovo  2026-11-14（真机只读采集 + 源码核对）
+# 本文件位置：devices-local/，不进上游 devices/，原因见 docs/CAIHONG.md
+#
+# 本副本相对原件的**唯一改动**：
+#   [partitions] mounted 从 ["persist"] 改为 ["persist", "metadata"]
+#   理由：KeyMint 解开的 dm-default-key blob 在 metadata 分区上，Weaver 的
+#   slot 数据也在 /metadata/weaver/ 下。不挂它，凭证校验永远拿不到合成密码，
+#   表现就是「密码输对了也说你错」。若实测报错，退回只挂 persist。
+#
+# STATUS：能启动、能分区、WiFi 可用；/data 解密与格式化未打通。
+# =============================================================================
+
+[device]
+codename = "caihong"
+brand = "OnePlus"
+model = "OnePlus Pad Pro (OPD2404)"
+ab = true
+soc = { hans = "骁龙 8 Gen 3 移动平台 (SM8650)", hant = "驍龍 8 Gen 3 行動平台 (SM8650)", en = "Snapdragon 8 Gen 3 (SM8650)" }
+# 一加侧的版本号落点未最终确认；ro.build.display.id 是 schema 默认值，先沿用。
+os_version_prop = "ro.build.display.id"
+
+[display]
+# 这是系统侧的物理参数。recovery 的 framebuffer 实际方向/尺寸未验证：
+# 平板横屏很可能要写成 width = 3000 / height = 2120，且 Skyward UI 目前
+# 按手机竖屏排版（小米平板6 pipa 社区版自动旋转失效，只能手动转屏）。
+width = 2120
+height = 3000
+density = 420
+diagonal = 12.1
+# 圆角半径按 recovery 实际截屏量。
+corner_radius = 170
+
+[modules]
+# 与小米同代 GKI 布局：boot=kernel、init_boot=通用 ramdisk、
+# vendor_boot=vendor ramdisk + dtb、vendor_dlkm/system_dlkm 动态分区。
+# v35: vendor 必须排第一。qca_cld3_kiwi_v2.ko 同时存在于 vendor_dlkm 和
+# vendor，但 modules.dep 里主模块与 34 个依赖的路径全是 /vendor/lib/modules/；
+# 从 vendor_dlkm 命中会让依赖按另一个目录解析，WLAN 起不来。
+sources = ["vendor", "vendor_dlkm", "vendor_boot", "system_dlkm"]
+# 实测 /proc/modules 中已加载：oplus_bsp_tp_nt36532_noflash
+# 依赖链：oplus_bsp_tp_common / oplus_bsp_tp_novatek_common / oplus_bsp_tp_notify
+# caihong v14: 触摸驱动暂不加载——ts_panel_notifier_callback 同步跑在 DRM commit
+# 路径里（v11 WARNING 实锤），panel-on 后 ~20-50ms 内核静默挂死。先救活系统
+# （无触摸、adb 可用），触摸问题（固件态/通知链）下一轮单独解决。
+load = []
+
+[touch]
+# 关键阻塞项：小米靠 /sys/class/touch/touch_dev/enable_touch_raw = 0
+# 让驱动自己报坐标；本机没有 /sys/class/touch/，全部节点在 /proc/touchpanel/
+# （baseline_test / tp_fw_update / coordinate / oplus_tp_direction ...）。
+# 需要在 recovery 里抓 getevent 确认能否出 ABS 坐标，再决定要不要写节点。
+writes = []
+
+[firmware]
+# 小米把 WLAN 固件放 modem 分区；一加需确认是 modem_a 还是
+# /vendor/firmware_mnt / oplusreserve* 之一。
+partition = "modem"
+
+[partitions]
+# 一加把 persist 挂 /mnt/vendor/persist，安全世界密钥 / WLAN MAC 在这里。
+# metadata 是本次新增，理由见文件头。
+mounted = ["persist", "metadata"]
+
+# [logd] —— 有意留空。
+# 已解包官方 recovery_a 的 ramdisk（760 条目 / 解压 69 MB）核对：
+#   system/lib64/libsysutils.so、system/lib64/libcap.so 两个库原厂 ramdisk 自带，
+#   且 init.rc 里 `service logd /system/bin/logd` 是 class core，由原厂 init 自行拉起。
+# 小米配置需要 [logd] 是因为它们的 ramdisk 缺库，要从已安装 system 拷；
+# 本机如果照抄，start_logd() 会去 /mnt/system/system/lib64 拷文件，
+# 路径不存在时 logd 反而起不来（只写 kmsg，不抛错），日志会丢。
+
+# [[service]] —— 全部留空。
+# 小米靠 /vendor/bin/init.kernel.post_boot.sh 把 CPU 从 performance 交给 WALT。
+# 一加/OPlus 的同名脚本是否存在、路径与参数是否一致，需真机确认；
+# 不确定时先整体注释掉，避免开机 service 起不来。
+# Linux 分区挂载也走这里，但要等 A 关（新版能启动）过了再加，见 docs/CAIHONG.md。
+
+[wlan]
+# v41: 实测修正。rfkill.ko 在 sources 的 system_dlkm 源里有扁平副本
+# /system_dlkm/flatten/lib/modules/rfkill.ko，skyward_modules 能从这里找到。
+# 本机 vendor 的 modules.dep 里 qca_cld3_kiwi_v2 依赖链不含 rfkill，
+# 但 cfg80211.ko 需要 rfkill_* 符号：不先加载 rfkill 就会
+# "Unknown symbol rfkill_alloc" → 整个驱动加载失败。
+modules = ["rfkill", "qca_cld3_kiwi_v2"]
+# v41: 之前判断 /sys/kernel/cnss/ 不存在，是因为检查时驱动模块还没加载。
+# 实测：加载 qca_cld3_kiwi_v2 后 cnss2 平台驱动 probe 成功、目录出现，
+# 写 fs_ready=1 触发芯片上电 + 固件加载（从 modem 分区），wlan0 约 12 秒后出现。
+writes = [{ path = "/sys/kernel/cnss/fs_ready", value = "1" }]
+interface = "wlan0"
+supplicant = "/vendor/bin/hw/wpa_supplicant"
+# v43: /dev/skyward_binder 放最前提供 RECO 版 libbinder；ramdisk 的
+# /system/lib64 提供带 sk_dup 的 libcrypto。把 SYST fallback 前置会导致
+# wpa_supplicant 加载了缺 sk_dup 的 SYST libcrypto → CANNOT LINK exit 1，
+# 表现为 UI 开了 WLAN 但没有网络列表。
+libraries = ["/dev/skyward_binder", "/system/lib64", "/vendor/lib64", "/vendor/lib64/hw"]
+service = "android.hardware.wifi.supplicant.ISupplicant/default"
+# 用一加/OPlus 自己的探测地址，小米的域名对一加无意义。
+probe = "http://conn1.oppomobile.com/generate_204"
+
+# [update] / [stock] —— 有意留空。
+# DeviceConfig 里两者都是 Option；一旦填了 stock.package，`skyward-pack stock`
+# 就会去拉厂商 OTA 包，而 ColorOS 是 payload.bin，凑不出合法的 .zip 地址，
+# 写进去会让整个配置解析失败。stock recovery 改由 stock-base release 提供。
+# 本地原厂 stock：100 MB 分区全镜像，尾部有 AVBf footer，
+# sha256 = 4ef8e11352137b35267a30646a015acc1861643b7b186eb4faf256815fe73f72
+
+# [haptics] 已移除（真机验证）
+# /sys/class/qcom-haptics/lra_frequency_hz 节点存在，但读取恒返回 EINVAL(22)，
+# 驱动是 qcom-hv-haptics，未做 LRA 校准时该 sysfs 不提供数值。
+# ui.rs:1273 用 ? 展开 cfg.haptics → Haptics::open() 硬失败 →
+# recovery 每 ~5s 被 init 重拉一次，表现为黑屏 + 屏幕微闪。删段即完全跳过。
+
+[backup]
+# 本机 by-name 里是 nonmodemst1 / nonmodemst2，不是小米的 modemst1/2；
+# 另有 oplusreserve1..5 / vm-persist。基带与校准数据落点待逐项确认。
+efs = ["nonmodemst1", "nonmodemst2", "persist", "vm-persist"]
+# 小米专有目录在一加侧的对应关系未知，暂不跳过任何目录。
+data_skipped = []
+
+[wipe]
+# 去掉小米的 /data/miuilog，换成高通/OPlus 通用日志目录。待对照实际 /data 核对。
+logs = [
+    "/data/vendor/diag",
+    "/data/vendor/bsplog",
+    "/data/vendor/log",
+    "/data/vendor/ramdump",
+    "/data/vendor/ramdump_ssr",
+    "/data/vendor/ssrdump",
+    "/data/vendor/tombstones",
+    "/data/vendor/wlan_logs",
+]

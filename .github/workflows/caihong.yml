@@ -1,0 +1,110 @@
+name: Build caihong
+
+# caihong has no [stock] section: ColorOS ships payload.bin, not a .zip the
+# packer can read, so the stock recovery comes from a release asset instead
+# of the maker's server. Upstream's build.yml is left untouched, and
+# devices-local/ sits outside devices/, so its device list never sees this.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["caihong"]
+    paths:
+      - "devices-local/**"
+      - ".github/workflows/caihong.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  DEVICE: caihong
+  STOCK_LABEL: ColorOS-17
+
+jobs:
+  tools:
+    name: Build the recovery service and the packer
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup
+      - name: Build the recovery service for the phone
+        run: cargo ndk -t arm64-v8a --platform 30 build --locked --release -p skyward
+      - name: Build the second system's first program, static
+        env:
+          RUSTFLAGS: -C target-feature=+crt-static
+        run: cargo ndk -t arm64-v8a --platform 30 build --locked --release -p skyward-system-init --target-dir target/system-init
+      - name: Build the packer
+        run: cargo build --locked --release -p skyward-pack
+      - name: Gather them
+        run: |
+          mkdir tools
+          cp target/aarch64-linux-android/release/skyward target/release/skyward-pack tools/
+          cp target/system-init/aarch64-linux-android/release/system-init tools/
+      - uses: actions/upload-artifact@v7
+        with:
+          name: tools
+          path: tools/
+          if-no-files-found: error
+          retention-days: 1
+
+  recovery:
+    name: Recovery for caihong
+    needs: tools
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: tools
+          path: tools
+      - name: Make the tools runnable
+        run: chmod +x tools/skyward tools/skyward-pack
+      # caihong's stock ramdisk is LZ4 legacy (0x184C2102), and the packer
+      # encodes it back with the host's own lz4. No Xiaomi device takes this
+      # path, so the shared setup action installs none.
+      - name: Install lz4
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends lz4
+      - name: Take the stock recovery from the stock-base release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          mkdir -p stock
+          gh release download stock-base --pattern '*.img' --dir stock
+          ls -l stock
+      - name: Check the stock recovery
+        run: |
+          expected=$(cut -d' ' -f1 "devices-local/$DEVICE.stock.sha256")
+          actual=$(sha256sum stock/*.img | cut -d' ' -f1)
+          echo "expected $expected"
+          echo "actual   $actual"
+          test "$expected" = "$actual"
+      - name: Pack the recovery
+        id: pack
+        run: |
+          version="${GITHUB_SHA::7}"
+          name="skyward-$version-$DEVICE-$STOCK_LABEL"
+          mkdir out
+          tools/skyward-pack recovery --stock stock/*.img --binary tools/skyward --system-init tools/system-init \
+            --config "devices-local/$DEVICE.toml" --font resources/fonts/MiSansVF.ttf \
+            --mono resources/fonts/KirkMono-Regular.ttf --mono-license resources/fonts/KirkMono-OFL.txt \
+            --out "out/$name.img"
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+      # The image is the whole partition, flashed as it is, and most of it is
+      # the room the recovery leaves empty; it is handed out zipped.
+      - name: Zip the image
+        working-directory: out
+        env:
+          NAME: ${{ steps.pack.outputs.name }}
+        run: zip -9 "$NAME.zip" "$NAME.img"
+      - uses: actions/upload-artifact@v7
+        with:
+          path: out/${{ steps.pack.outputs.name }}.zip
+          archive: false
+          if-no-files-found: error
+          retention-days: 7
