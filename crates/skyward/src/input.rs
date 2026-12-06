@@ -73,6 +73,9 @@ struct Panel {
     path: PathBuf,
     x_range: (i32, i32),
     y_range: (i32, i32),
+    /// How the panel's own frame sits against the display's: degrees the
+    /// frame is turned, then whether each axis of the turn is mirrored.
+    tilt: (u16, bool, bool),
     slots: usize,
     slot: i32,
     down: bool,
@@ -85,7 +88,7 @@ struct Panel {
 }
 
 impl Panel {
-    fn new(path: PathBuf, dev: RawDevice) -> Result<Self> {
+    fn new(path: PathBuf, dev: RawDevice, tilt: (u16, bool, bool)) -> Result<Self> {
         let mut x_range = None;
         let mut y_range = None;
         let mut slots = 1;
@@ -108,8 +111,20 @@ impl Panel {
             return Err(io::Error::last_os_error()).context("stamp touch events with the monotonic clock");
         }
         set_nonblocking(dev.as_raw_fd()).context("make touch non-blocking")?;
-        let mut panel =
-            Panel { dev, path, x_range, y_range, slots, slot: 0, down: false, was_down: false, raw: (0, 0), moved: false, dropped: false };
+        let mut panel = Panel {
+            dev,
+            path,
+            x_range,
+            y_range,
+            tilt,
+            slots,
+            slot: 0,
+            down: false,
+            was_down: false,
+            raw: (0, 0),
+            moved: false,
+            dropped: false,
+        };
         // The kernel drops a position equal to the one a slot already holds,
         // so a touch landing where the last one lifted carries no position;
         // start from what the panel holds now.
@@ -147,8 +162,16 @@ impl Panel {
                     let time = e.as_ref().time;
                     let at = time.tv_sec as u64 * 1000 + time.tv_usec as u64 / 1000;
                     let span = |r: (i32, i32)| (r.1 - r.0).max(1) as f32;
-                    let x = (self.raw.0 - self.x_range.0) as f32 / span(self.x_range) * w;
-                    let y = (self.raw.1 - self.y_range.0) as f32 / span(self.y_range) * h;
+                    let nx = (self.raw.0 - self.x_range.0) as f32 / span(self.x_range);
+                    let ny = (self.raw.1 - self.y_range.0) as f32 / span(self.y_range);
+                    let (nx, ny) = match self.tilt.0 % 360 {
+                        90 => (ny, 1.0 - nx),
+                        180 => (1.0 - nx, 1.0 - ny),
+                        270 => (1.0 - ny, nx),
+                        _ => (nx, ny),
+                    };
+                    let x = if self.tilt.1 { 1.0 - nx } else { nx } * w;
+                    let y = if self.tilt.2 { 1.0 - ny } else { ny } * h;
                     match (self.was_down, self.down) {
                         (false, true) => out.push(Event::Touch(Touch::Down(x, y), at)),
                         (true, true) if self.moved => out.push(Event::Touch(Touch::Move(x, y), at)),
@@ -189,12 +212,17 @@ pub struct Inputs {
     seen: HashSet<PathBuf>,
     /// What the touchscreen is told each time its panel is taken in.
     touch_writes: Vec<Write>,
+    /// How the panel's own frame sits against the display's, from the
+    /// device description.
+    tilt: (u16, bool, bool),
     w: f32,
     h: f32,
 }
 
 impl Inputs {
-    pub fn open(w: u32, h: u32, touch_writes: Vec<Write>) -> Result<Self> {
+    pub fn open(w: u32, h: u32, touch: skyward_config::Touch) -> Result<Self> {
+        let tilt = (touch.rotate, touch.flip_x, touch.flip_y);
+        let touch_writes = touch.writes;
         let fd = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
         if fd < 0 {
             return Err(io::Error::last_os_error()).context("create inotify instance");
@@ -215,6 +243,7 @@ impl Inputs {
             buttons: Vec::new(),
             seen: HashSet::new(),
             touch_writes,
+            tilt,
             w: w as f32,
             h: h as f32,
         };
@@ -242,7 +271,7 @@ impl Inputs {
             eprintln!("input {}: {:?} direct={direct} multitouch={mt} keys={keys}", path.display(), dev.name().unwrap_or("?"));
             if direct && mt && self.panel.is_none() {
                 self.wakeful.add(dev.as_raw_fd())?;
-                self.panel = Some(Panel::new(path, dev)?);
+                self.panel = Some(Panel::new(path, dev, self.tilt)?);
                 for w in &self.touch_writes {
                     fs::write(&w.path, &w.value).with_context(|| format!("write {} to {}", w.value, w.path))?;
                     skyward_sys::kmsg(&format!("wrote {} to {} for the touchscreen", w.value, w.path))?;

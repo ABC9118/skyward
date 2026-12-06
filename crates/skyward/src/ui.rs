@@ -76,11 +76,18 @@ const REST: Duration = Duration::from_secs(5);
 /// lit at the level the bootloader left, and the frames still reach the panel.
 const DISPLAY_NICETIES: bool = false;
 
+/// Whether the pages keep the panel lit for as long as they run, whatever
+/// the screen-off setting says. On while the panel's driver is under
+/// question: the frames are written where the panel reads them and nothing
+/// is committed, so a screen that goes dark cannot be lit again — the pages
+/// would come up, go dark a couple of minutes later, and stay dark.
+const KEEP_AWAKE: bool = true;
+
 /// While the panel's driver is under question: the pages hold before the frame
 /// they were about to draw until the shell makes `DIAGNOSE_GATE`, so the frame
 /// that may end the phone is watched as it happens. Off for a recovery that
 /// gets on with it.
-const DIAGNOSE: bool = true;
+const DIAGNOSE: bool = false;
 const DIAGNOSE_GATE: &str = "/skyward/run/go";
 
 /// Where logs saved to the temporary folder go, in the recovery service's
@@ -1304,7 +1311,7 @@ impl<'a> Pages<'a> {
             surface.settle()?;
         }
         eprintln!("display {}", surface.describe());
-        let inputs = Inputs::open(w, h, cfg.touch.writes.clone())?;
+        let inputs = Inputs::open(w, h, cfg.touch.clone())?;
         let started = Instant::now();
         let control = Control::open()?;
         let haptics = cfg.haptics.as_ref().map(Haptics::open).transpose()?;
@@ -1336,6 +1343,11 @@ impl<'a> Pages<'a> {
         let locale = request.locale.as_deref().or(info.locale.as_deref());
         let named = locale.map(Lang::for_locale).transpose()?;
         app.take_settings(kept.settings(), named);
+        // With KEEP_AWAKE, the last choice in SCREEN_OFF, which never goes
+        // dark: the panel stays lit until the pages stop.
+        if KEEP_AWAKE {
+            app.state.screen_off = skyward_ui::app::SCREEN_OFF.len() - 1;
+        }
         let keeper = Keeper::new(&kept);
         skyward_sys::kmsg(&format!(
             "the pages speak {:?}, {}, and the locale named is {}",

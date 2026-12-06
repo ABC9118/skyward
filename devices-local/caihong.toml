@@ -49,6 +49,9 @@ load = []
 # 本机没有 /sys/class/touch/，全部节点在 /proc/touchpanel/
 # （baseline_test / tp_fw_update / coordinate / oplus_tp_direction ...）。
 writes = []
+# 面板自报竖屏 2120x3000（x 0..21199, y 0..29999），我们扫描输出是横屏
+# 3000x2120：实测左上角 (20579, 360)、右下角 (279, 29370)，即转 90 度。
+rotate = 90
 
 [firmware]
 # 小米把 WLAN 固件放 modem 分区；一加需确认是 modem_a 还是

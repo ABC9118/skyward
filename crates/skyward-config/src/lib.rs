@@ -330,6 +330,20 @@ pub struct Touch {
     /// step of starting the controller.
     #[serde(default)]
     pub writes: Vec<Write>,
+    /// How the panel's own frame sits against the display's: a panel
+    /// reports along the sides it was made with, which are the display's
+    /// height and width when the frame is turned a quarter. Degrees the
+    /// frame is turned, one of 0, 90, 180, 270.
+    #[serde(default)]
+    pub rotate: u16,
+    /// Whether the turned frame is then mirrored across the display's
+    /// vertical axis.
+    #[serde(default, rename = "flip-x")]
+    pub flip_x: bool,
+    /// Whether the turned frame is then mirrored across the display's
+    /// horizontal axis.
+    #[serde(default, rename = "flip-y")]
+    pub flip_y: bool,
 }
 
 /// Partitions as the phone itself mounts them.
