@@ -11,6 +11,10 @@ name: Build caihong
 #     with the host's own lz4
 #   - the ramdisk carries system/lib64/libsysutils.so and libcap.so, so
 #     [logd] stays empty; if either is gone, logd fails and every log is lost
+#
+# The AVB footer sits 64 bytes from the end, and its last 28 bytes are
+# reserved zeros, so a stock partition ends in four zero bytes rather than in
+# "AVBf". skyward-pack's partition_size() seeks to size-64 and reads there.
 
 on:
   workflow_dispatch:
@@ -82,33 +86,31 @@ jobs:
         run: |
           mkdir -p stock
           if ! gh release download stock-base --pattern '*.img' --dir stock; then
-            echo "::error::No stock-base release with a .img asset. Create a release whose TAG is stock-base and upload the whole stock recovery partition (100 MiB, starts with ANDROID!, ends with AVBf)."
+            echo "::error::No stock-base release with a .img asset. Create a release whose TAG is stock-base and upload the whole stock recovery partition (100 MiB, starts with ANDROID!, AVBf footer 64 bytes from the end)."
             exit 1
           fi
           ls -l stock
       # Says what the base is before anything is built on it, so a wrong dump
-      # shows here rather than as a mystery failure later.
+      # shows here rather than as a mystery failure later. Hex rather than
+      # text because both fields are binary, and bash drops null bytes in a
+      # command substitution.
       - name: Check the stock recovery
         run: |
           image=$(ls stock/*.img | head -n1)
           size=$(stat -c %s "$image")
           sha=$(sha256sum "$image" | cut -d' ' -f1)
+          magic=$(head -c 8 "$image" | xxd -p)
+          avb=$(dd if="$image" bs=1 skip=$((size - 64)) count=4 status=none | xxd -p)
           echo "image        $image"
           echo "size         $size"
           echo "sha256       $sha"
-          echo "magic        $(head -c 8 "$image")"
-          echo "kernel_size  $(od -An -tu4 -j8  -N4 "$image")"
-          echo "ramdisk_size $(od -An -tu4 -j12 -N4 "$image")"
-          echo "header_ver   $(od -An -tu4 -j40 -N4 "$image")"
-          echo "tail         $(tail -c 4 "$image")"
-          if ! head -c 8 "$image" | grep -q 'ANDROID!'; then
-            echo "::error::$image does not start with ANDROID! — it is not a boot image"
-            exit 1
-          fi
-          if [ "$(tail -c 4 "$image")" != "AVBf" ]; then
-            echo "::error::$image does not end with AVBf — the packer needs the whole partition, not a slice"
-            exit 1
-          fi
+          echo "magic        $magic  (414e44524f494421 is ANDROID!)"
+          echo "header_ver   $(od -An -tu4 -j40 -N4 "$image" | tr -d ' ')"
+          echo "kernel_size  $(od -An -tu4 -j8  -N4 "$image" | tr -d ' ')"
+          echo "ramdisk_size $(od -An -tu4 -j12 -N4 "$image" | tr -d ' ')"
+          echo "avb footer   $avb  (41564266 is AVBf, 64 bytes from the end)"
+          test "$magic" = "414e44524f494421" || { echo "::error::$image does not start with ANDROID! — it is not a boot image"; exit 1; }
+          test "$avb" = "41564266" || { echo "::error::$image has no AVBf at size-64 — the packer needs the whole recovery partition"; exit 1; }
           if [ "$size" -ne 104857600 ]; then
             echo "::warning::size is $size bytes, not 104857600 (100 MiB); the packer may refuse"
           fi
@@ -116,6 +118,17 @@ jobs:
             echo "::error::$sha is not listed in devices-local/$DEVICE.stock.sha256 — decide which build it is, then add it there"
             exit 1
           fi
+      # The base's own table of contents: a stock ColorOS recovery has no
+      # skyward/ tree, and skyward-pack refuses one carrying twres/ or FFiles.
+      - name: Say what the base holds
+        run: |
+          image=$(ls stock/*.img | head -n1)
+          tools/skyward-pack list "$image" > /tmp/base.txt || true
+          head -n 1 /tmp/base.txt
+          echo "entries          $(($(wc -l < /tmp/base.txt) - 2))"
+          echo "skyward/ entries $(grep -c 'skyward/' /tmp/base.txt || true)"
+          echo "custom recovery  $(grep -cE '(FFiles|twres)' /tmp/base.txt || true)"
+          grep -E '(system/bin/(init|recovery|adbd)|prop\.default|libsysutils\.so|libcap\.so)$' /tmp/base.txt || echo "none of the expected entries found"
       - name: Pack the recovery
         id: pack
         run: |

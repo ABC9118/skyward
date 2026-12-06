@@ -24,6 +24,14 @@
 换版本时在 `devices-local/caihong.stock.sha256` 里加一行，旧行保留注释。构建会强制核对，
 并在 `Check the stock recovery` 步骤里打印尺寸、头尾字段、header 版本和 ramdisk 长度。
 
+### AVB footer 的位置
+
+容易搞错的一点：AVB footer 占最后 **64** 字节，布局是 `AVBf`(4) + 版本(4) + 保留(4) +
+原镜像大小(8) + vbmeta 偏移(8) + vbmeta 长度(8) + **保留零字节(28)**。
+
+所以一个合法的 stock 分区，**最末尾 4 字节是 `0x00000000`，不是 `AVBf`**。
+`AVBf` 在 `size - 64` 处。`skyward-pack` 的 `partition_size()` 就是 seek 到 `size-64` 读 4 字节。
+
 ### 目前是假设、没在真机上重验的
 
 底座换代后，下面三条是从 11-14 那版继承下来的推断：
@@ -32,6 +40,8 @@
 2. ramdisk 仍自带 `system/lib64/libsysutils.so` 与 `libcap.so`，所以 `[logd]` 保持留空；
    若缺，logd 起不来且只写 kmsg，日志会整个丢；
 3. 底座里没有 `skyward/` 目录（若有，说明 dump 的是 Skyward，不能用）。
+
+第 1、3 条每次构建都会在日志里被实际确认（`Say what the base holds` 步骤）。
 
 ## 第一次构建前必须做
 
@@ -85,16 +95,30 @@ fastboot reboot recovery
 不要加 `[haptics]`。`lra_frequency_hz` 读出来恒为 `EINVAL(22)`，`Haptics::open()`
 硬失败会让 recovery 每 5 秒被 init 重拉一次，表现为黑屏加微闪。
 
+### 关于 adb 免授权
+
+不是配置项。`skyward-pack` 在 `Cmd::Recovery` 里硬写追加
+`ro.secure=0 / ro.adb.secure=0 / ro.debuggable=1`，没有命令行开关。
+要让 adb 需要授权，只能改 `crates/skyward-pack/src/main.rs` 这一段。
+
 ## /data 解密：下一步
 
 链路是「KeyMint 解开 metadata 上的 dm-default-key → 挂 /data → Gatekeeper/Weaver
 校验凭据 → 解每用户 fscrypt key」。本分支已把 `metadata` 加进 `[partitions] mounted`，
 这是原配置缺的一环。
 
+还有一个从打包器源码看来的线索：它会把 `ro.build.version.release`、
+`ro.build.version.security_patch`、`ro.vendor.build.security_patch` 从 `prop.default` 里删掉，
+注释说手机的安全服务靠这三个属性判断“安全世界在跑哪个版本”，版本对不上，
+已装系统做出来的密钥会被拒。它们由 recovery 在挂上已安装系统之后补齐。
+-> **如果系统分区没挂上，这三个属性就是空的，密钥校验会失败。**
+这条比 metadata 更靠前，先查它。
+
 进 recovery 后按顺序核：
 
 ```sh
 mount | grep -E '/mnt/system|persist|metadata'
+cat /prop.default | grep -E 'ro\.build\.version\.release|security_patch'
 ls /metadata/weaver                 # 非空才谈得上凭证校验
 ls -l /dev/qseecom
 ps -A | grep -E 'qseecomd|keymint|keymaster|gatekeeper|weaver|vold'
