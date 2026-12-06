@@ -95,5 +95,43 @@ reset cannot take away, as pstore is empty. If the third line never comes, the
 frame is what ends the phone; if it comes and the phone still stops, the frame
 reached the display processor and what follows it does not.
 
-`DIAGNOSE` and `DIAGNOSE_GATE` go, and `DIAGNOSE_PARK_SECS` stays at zero, once
-the panel is understood.
+## What the gate said
+
+With the gate (`0bd803e`) the third line did come, and 450 µs after it:
+
+```
+ 8.746002 diag: the pages hold for /skyward/run/go
+38.652296 diag: the gate is open
+38.723314 diag: the first frame is on its way
+38.723764 Unexpected kernel BRK exception at EL1
+          Internal error: BRK handler: 00000000f2005512 [#1] PREEMPT SMP
+          CPU: 4 PID: 559 Comm: crtc_commit:205
+          pc : _sde_crtc_blend_setup+0x1570/0x15dc [msm_drm]
+```
+
+`present()` returned before the kernel stopped, so the frame was handed over
+whole. What ends the phone is the commit worker running the second commit — the
+one that differs from the first by four framebuffer ids and a page flip event —
+and inside it the display processor's blend setup calls `BUG()`. The first
+commit, at 8.7 s, went through the same worker, lit the panel, raised the same
+harmless touch warning and stopped nothing. So the modeset, the backlight, the
+mounting and the touch are not the cause: the first page flip is.
+
+## Writing where the display reads
+
+`PLAIN_SCANOUT` in `crates/skyward-ui/src/surface.rs`, true for now, keeps the
+frames out of the kernel's hands: every frame is drawn into the buffer the first
+commit bound (`back` pinned to zero) and `present()` returns without filling a
+request or committing anything. The pipeline the bootloader left active scans
+that buffer for as long as the phone runs, so pixels appear as they are written
+— one buffer, no flip, and tearing where a frame is written while it is read.
+
+That is a way to see the pages, not a way to drive a panel. The proper flip is
+still unsolved: the second commit differs from the first by four framebuffer
+ids, and it is that commit which calls `BUG()` in the blend setup. Sending the
+whole plane state with every flip, or driving the panel through DSC with a
+single plane, are the two directions left, and either wants the source this
+kernel was built from.
+
+`DIAGNOSE`, `DIAGNOSE_GATE`, `DISPLAY_NICETIES` and `PLAIN_SCANOUT` go once the
+panel is understood.
