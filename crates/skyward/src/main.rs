@@ -793,7 +793,7 @@ fn recovery() -> Result<()> {
         // come up and, maybe, end.
         #[cfg(target_os = "android")]
         if DIAGNOSE_PARK_SECS > 0 {
-            match skyward_ui::surface::kms::KmsSurface::report("/dev/dri/card0") {
+            match skyward_ui::surface::kms::report("/dev/dri/card0") {
                 Ok(text) => {
                     let path = Path::new(skyward_sys::RUN).join("kms.txt");
                     std::fs::write(&path, &text).with_context(|| format!("write {}", path.display()))?;
