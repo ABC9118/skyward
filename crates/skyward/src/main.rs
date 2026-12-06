@@ -741,6 +741,11 @@ fn adopt_installed_version(props: &std::collections::HashMap<String, String>) ->
     Ok(())
 }
 
+/// Seconds the recovery waits, still and silent, before bringing the pages up,
+/// so that the panel can be described and the kernel's log read on a live one.
+/// Zero for a recovery that gets on with it.
+const DIAGNOSE_PARK_SECS: u64 = 180;
+
 /// The recovery service. Its own folder is made and its log kept there from
 /// the start, and adb comes up first so a failure later on can be
 /// inspected, file transfer joining it
@@ -781,6 +786,24 @@ fn recovery() -> Result<()> {
         ))?;
         if !request.unknown.is_empty() {
             skyward_sys::kmsg(&format!("misc arguments this recovery does not know: {:?}", request.unknown))?;
+        }
+        // While the panel's driver is under question: say what the panel says
+        // about itself, where the shell can read it, and then wait still, so
+        // that the kernel's log can be read on a live one before the pages
+        // come up and, maybe, end.
+        #[cfg(target_os = "android")]
+        if DIAGNOSE_PARK_SECS > 0 {
+            match skyward_ui::surface::kms::KmsSurface::report("/dev/dri/card0") {
+                Ok(text) => {
+                    let path = Path::new(skyward_sys::RUN).join("kms.txt");
+                    std::fs::write(&path, &text).with_context(|| format!("write {}", path.display()))?;
+                    skyward_sys::kmsg(&format!("diag: the panel describes itself in {}", path.display()))?;
+                }
+                Err(e) => skyward_sys::kmsg(&format!("diag: the panel will not describe itself: {e:#}"))?,
+            }
+            skyward_sys::kmsg(&format!("diag: still for {DIAGNOSE_PARK_SECS} s, the pages wait"))?;
+            std::thread::sleep(std::time::Duration::from_secs(DIAGNOSE_PARK_SECS));
+            skyward_sys::kmsg("diag: the pages come up")?;
         }
         if request.work == bcb::Work::Exit {
             return skyward_sys::power(if request.shutdown_after { Power::Off } else { Power::System });
