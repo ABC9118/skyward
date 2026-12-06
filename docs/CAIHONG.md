@@ -21,8 +21,7 @@
 | 2026-11-14 | `4ef8e113…73f72` | ColorOS 17 初版，旧 Skyward 基于此构建 |
 | 2026-12-06 | `40ebbb55…c0a48` | ColorOS 更新后的当前版本，本分支现在用它 |
 
-换版本时在 `devices-local/caihong.stock.sha256` 里加一行，旧行保留注释。构建会强制核对，
-并在 `Check the stock recovery` 步骤里打印尺寸、头尾字段、header 版本和 ramdisk 长度。
+换版本时在 `devices-local/caihong.stock.sha256` 里加一行，旧行保留注释。
 
 ### AVB footer 的位置
 
@@ -58,14 +57,10 @@ sha256sum coloros_recovery_a.img
 
 换过系统版本就要重新取一次，并同步改这个文件。
 
-## 构建
+## 构建与刷入
 
 Actions → Build caihong → Run workflow。产物是 `skyward-<sha7>-caihong-ColorOS-17.zip`，
 解开后是整分区镜像。
-
-## 刷入
-
-先确认槽位后缀，再刷当前槽：
 
 ```sh
 adb shell getprop ro.boot.slot_suffix        # 空 = 不分槽，_a / _b = 分槽
@@ -75,6 +70,37 @@ fastboot reboot recovery
 ```
 
 回滚：把之前 `dd` 出来的原厂 recovery 镜像刷回同一分区。
+
+## Linux 分区挂载（自动）
+
+`devices-local/caihong.toml` 末尾有一个 `[[service]]`，开机时执行：
+
+```sh
+mkdir -p /mnt/linux && mount -t ext4 -o rw,noatime,nodev /dev/block/by-name/linux /mnt/linux || true
+```
+
+文件管理器按绝对路径浏览，顶栏第一个胶囊是「根目录」，所以路径是：
+**根目录 → mnt → linux**。终端页和 `adb shell` 里直接 `cd /mnt/linux` 也行。
+
+### 为什么是 rw，不是 ro
+
+Linux 上次没正常关机时 ext4 有未回放的 journal，**`-o ro` 会直接拒绝挂载**（needs recovery）。
+所以这里给 rw，让 journal 回放能跑完。从 recovery 挂是安全的（Linux 没在跑）；
+唯一不能做的是**和 Android 同时挂同一个分区**。
+
+如果只想看不让写，改成 `-o ro,noload`——但它是跳过 journal 的，看到的是不一致的旧状态，
+不建议常用。
+
+### 如果看不到
+
+| 现象 | 原因 | 处理 |
+|---|---|---|
+| 文件管理器里没有 mnt | 挂载失败 | `adb shell mount \| grep linux`，失败就手动跑上面那条命令看报什么 |
+| 显示 `No such file or directory` | 分区名不对 | `ls /dev/block/by-name/` 找实际名字，改 toml |
+| sh 找不到 | ramdisk 里没有 `/system/bin/sh` | 改成两个服务直调 `/system/bin/mkdir` 和 `/system/bin/mount` |
+
+注意：`/data` 未解密前，**不能从文件管理器往 /data 里拷东西**（那是密文）。
+Linux 分区里的文件用 `adb pull /mnt/linux/...` 拉出来。
 
 ## 已验证 / 未验证
 
@@ -87,7 +113,7 @@ fastboot reboot recovery
 
 `[modules] load` 为空是故意的。触摸驱动 `oplus_bsp_tp_nt36532_noflash` 的
 `ts_panel_notifier_callback` 同步跑在 DRM commit 路径里，panel-on 之后约 20–50 ms
-内核静默挂死。先保证系统能起（无触摸、adb 可用），触摸单独一轮解决。
+内核静默挂死。先保证系统能起（无触摸、adb 可用）。
 本机没有 `/sys/class/touch/`，节点在 `/proc/touchpanel/` 下。
 
 ### 振动
@@ -99,46 +125,35 @@ fastboot reboot recovery
 
 不是配置项。`skyward-pack` 在 `Cmd::Recovery` 里硬写追加
 `ro.secure=0 / ro.adb.secure=0 / ro.debuggable=1`，没有命令行开关。
-要让 adb 需要授权，只能改 `crates/skyward-pack/src/main.rs` 这一段。
 
 ## /data 解密：下一步
 
 链路是「KeyMint 解开 metadata 上的 dm-default-key → 挂 /data → Gatekeeper/Weaver
-校验凭据 → 解每用户 fscrypt key」。本分支已把 `metadata` 加进 `[partitions] mounted`，
-这是原配置缺的一环。
+校验凭据 → 解每用户 fscrypt key」。本分支已把 `metadata` 加进 `[partitions] mounted`。
 
-还有一个从打包器源码看来的线索：它会把 `ro.build.version.release`、
+另一个从打包器源码看来的线索：它会把 `ro.build.version.release`、
 `ro.build.version.security_patch`、`ro.vendor.build.security_patch` 从 `prop.default` 里删掉，
 注释说手机的安全服务靠这三个属性判断“安全世界在跑哪个版本”，版本对不上，
 已装系统做出来的密钥会被拒。它们由 recovery 在挂上已安装系统之后补齐。
--> **如果系统分区没挂上，这三个属性就是空的，密钥校验会失败。**
-这条比 metadata 更靠前，先查它。
+→ **如果系统分区没挂上，这三个属性就是空的，密钥校验会失败。**
 
 进 recovery 后按顺序核：
 
 ```sh
 mount | grep -E '/mnt/system|persist|metadata'
-cat /prop.default | grep -E 'ro\.build\.version\.release|security_patch'
-ls /metadata/weaver                 # 非空才谈得上凭证校验
+grep -E 'ro\.build\.version\.release|security_patch' /prop.default
+ls /metadata/weaver
 ls -l /dev/qseecom
 ps -A | grep -E 'qseecomd|keymint|keymaster|gatekeeper|weaver|vold'
 ```
 
-某个服务没起来，就手动前台跑它看报什么：
-
-```sh
-cd /mnt/system/vendor/bin/hw
-LD_LIBRARY_PATH=/mnt/system/vendor/lib64:/mnt/system/system/lib64 \
-  ./android.hardware.security.keymint-service-qti
-```
-
 注意：解密和**格式化**同时坏，大概率是同一个上游原因（`vold` 没起来或 fstab 没读到），
-不是两个 bug，别分开修。
+不是两个 bug。
 
 ## 已知风险
 
 - 现有那版是基于**改过的源码**编的（wlan 的 `LD_LIBRARY_PATH` 把 SYST 目录后置，
   避开缺 `sk_dup` 的 `libcrypto`）。上游 0.5.1 里这个顺序大概率还是旧的。
-  如果新版 WiFi 起不来、`wpa_supplicant` 报 `CANNOT LINK`，先查这里，别查驱动。
+  如果新版 WiFi 起不来、`wpa_supplicant` 报 `CANNOT LINK`，先查这里。
 - 系统 OTA 会重刷 recovery 分区，Skyward 就没了。
-- 本分支的 ADB 是无授权 root shell：插上线的人就是 root。别外传镜像。
+- 本分支的 ADB 是无授权 root shell：插上线的人就是 root。
