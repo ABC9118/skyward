@@ -9,80 +9,91 @@ gives as `qcom,mdss-dsi-bl-max-level` as well.
 
 Past that fix the phone dies. adb comes up and, one to two seconds later, the
 kernel stops answering; the watchdog resets the SoC about ten seconds after
-that and XBL lands in EDL (`05c6:900e QUSB_BULK`). Four runs, four times the
-same shape; the adb session lasts 11.1, 11.7, 11.8 and 11.8 seconds.
+that and XBL lands in EDL (`05c6:900e QUSB_BULK`).
 
 `DISPLAY_NICETIES` in `crates/skyward/src/ui.rs` turns off the only three
-things the pages do besides drawing a frame:
-
-- the three extra canvases kept ready for a slide — 76 MiB of display memory
-  at 3000x2120
-- the switch to the panel's fastest refresh rate
-- every write to the backlight's `brightness`
-
-A build with it off answers one question: is the hang in one of those three, or
-in drawing a frame itself. The panel stays at the level the bootloader left,
-200 of 2047, so the screen is dim but should still show the pages.
-
-If that build stays up, put the three back one at a time. If it dies the same
-way, the display path is not the place to look next and the recovery is better
-used with the pages on another route.
+things the pages do besides drawing a frame: the three extra canvases kept for
+a slide, the switch to the panel's fastest refresh rate, and every write to the
+backlight's `brightness`. A build with it off (`21f10a9`) dies the same way at
+144 Hz, and `e6572c8` dies the same way at 60 Hz, so none of the three and no
+refresh rate is the cause.
 
 ## What it is built on
 
 `stock-base` carries the 2026-12-06 ColorOS 17 stock recovery, `40ebbb55`, as
-`recovery.img`: one asset, 104857600 bytes, no `skyward/` tree inside. A
-Skyward build sat on that tag for a day; it is gone, and the packer never takes
-a product as a base again.
+`recovery.img`: one asset, 104857600 bytes, no `skyward/` tree inside.
 
-## The gate off, and then the mode
+## What the panel says about itself
 
-A build with `DISPLAY_NICETIES = false` (`21f10a9`) behaves exactly like
-`807eeb2`: what reaches the panel is not the pages, it looks like noise, adb
-answers for a few seconds, then the watchdog resets the SoC into EDL. So the
-three things the gate turned off are not what kills it. Drawing a frame is.
+`kms::report` — a function of the `kms` module, not a method on `KmsSurface` —
+prints the connector's `mode_properties` blob, and `detect-admin` reads it
+without the pages coming up. This panel's seven modes are all one mode:
 
-The fastest refresh is the most demanding thing to set up. Here it is 144 Hz
-through the display processor's own compression, split over two mixers, and
-`KmsSurface::open` is written from the 13 Ultra's arrangement of exactly that.
-At 60 Hz the panel is in the mode the boot splash already runs in.
+```
+mode_name=3000x2120x120vid | bit_clk_rate=1254876800 | submode_idx=0
+  | bpp_mode=1 | dsc_mode=1 | topology=sde_quadpipe_dscmerge
+```
 
-So `crates/skyward-ui/src/surface.rs` now takes the refresh nearest 60 Hz at
-the preferred size, and keeps that one mode throughout instead of coming up in
-the panel's preferred mode and switching to another. A build with that change
-(`e6572c8`) dies the same way, at 60 Hz as at 144 Hz.
+and the same six keys repeat for 144, 90, 60, 50, 48 and 30 Hz, differing only
+in `submode_idx`. So: four layer mixers merged, the display processor's own
+compression on, one bit clock for all of them. `capabilities` names it
+"Dual dsi csot nt36532 video mode panel with DSC", `bit_depth=16`, backlight
+2047. `SdeMode::find` reads `quadpipe` as four mixers and `dsc_mode=1` as
+compressed, and puts one primary plane over each quarter of the screen — which
+is what the driver's own four primary planes on CRTC 205 are for.
 
-## What the panel and the system say, without the driver in the way
+The CRTC was already `ACTIVE=1` in the 120 Hz mode when the pages were still
+holding: the bootloader had set the pipeline up and left it scanning. Whatever
+the pages do, they do on top of that.
 
-The modes are `3000x2120x120vid` and six more, all the same size, `vid` being a
-video-mode panel: the DSI stream runs continuously and the panel is not told
-when to take a frame. `dumpsys display` calls the screen 2120x3000 because the
-install rotation turns it; in the kernel it is 3000 by 2120. Six `sde-crtc`s
-and one plane set drive it.
+## Where the phone ends
 
-`/vendor/etc/displayconfig/*.xml` is brightness maps only. The topology and the
-compression are not in it; they are in the connector's `mode_properties` blob,
-which only the driver hands out.
+A still of three minutes with the panel described first (`230cbbe`) put the
+whole start in the kernel log. The commit that lights the panel happens at
+195.113 s, the backlight going 1023 to 200, and in the same commit worker, on
+the touch driver's panel notification:
 
-Two things follow. The noise on the panel is `bufs[0]`, a dumb buffer that was
-mmapped and never written — the display processor accepted the arrangement well
-enough to scan it out. And `38dbe3f`, which ran the whole of
-`KmsSurface::open` and then stopped at the backlight, cycled through that same
-commit for as long as it was watched without the kernel stopping. So setting
-the mode is not what kills this phone. What comes after it is: most likely the
-first page flip waiting on a frame the display processor never reports done,
-possibly a block device call in the rest of the setup.
+```
+[TP0]touchpanel: tp_resume: do not resume twice.
+Unbalanced enable for IRQ 246
+WARNING: CPU: 2 PID: 522 at kernel/irq/manage.c:783 enable_irq+0x98/0xf4
+ enable_irq
+ ts_panel_notifier_callback [oplus_bsp_tp_common]
+ panel_event_notification_trigger [panel_event_notifier]
+ _sde_kms_drm_check_dpms [msm_drm]
+ sde_kms_complete_commit [msm_drm]
+ _msm_drm_commit_work_cb [msm_drm]
+```
 
-Neither can be told apart by guessing. `DIAGNOSE_PARK_SECS` in
-`crates/skyward/src/main.rs` makes the recovery describe the panel into
-`/skyward/run/kms.txt`, then hold still for three minutes before the pages come
-up. During that stillness the shell is root on a live kernel: the description
-can be read, `dmesg` taken whole, and `dmesg -w` left running on the host, which
-keeps the moment the kernel stops even though the reset clears pstore — this
-phone's `/sys/fs/pstore` is empty.
+The commit is not always fatal: `38dbe3f` went through the same commit every
+four seconds, in the loop of a start that stopped at the backlight, without the
+kernel stopping. Nor is the warning the last word — the log goes on for another
+27 ms.
 
-`kms::report` is a function of the module beside `KmsSurface`, not a method on
-it: it opens the card itself, and the recovery calls it there, before the
-pages, so the description exists even on a start that never shows anything.
+The pages' own setup finishes: mounting `super`, `persist` and `metadata`,
+starting the recovery's services, the backlight's fallback, the settings, and
+the WLAN worker that finds no vendor libraries. The last line is that worker at
+195.166 s, and the kernel log stops four milliseconds later, with
+`kernel.panic_on_rcu_stall=1` on the command line and an empty
+`/sys/fs/pstore`. So the phone stops at the first frame drawn, and the frame
+before it is the one thing left untested.
 
-Set `DIAGNOSE_PARK_SECS` back to zero once the arrangement matches the panel.
+## The hold
+
+`DIAGNOSE` in `crates/skyward/src/ui.rs` makes the pages, in their first turn,
+wait before `show` until `/skyward/run/go` exists, and say so:
+
+```
+diag: the pages hold for /skyward/run/go
+diag: the gate is open          (after: adb shell touch /skyward/run/go)
+diag: the first frame is on its way
+```
+
+That leaves the shell root on a live kernel with everything else already done,
+no clock to beat, and `dmesg -w` on the host to keep the moment — which the
+reset cannot take away, as pstore is empty. If the third line never comes, the
+frame is what ends the phone; if it comes and the phone still stops, the frame
+reached the display processor and what follows it does not.
+
+`DIAGNOSE` and `DIAGNOSE_GATE` go, and `DIAGNOSE_PARK_SECS` stays at zero, once
+the panel is understood.
