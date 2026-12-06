@@ -1,6 +1,13 @@
 use crate::canvas::Canvas;
 use anyhow::Result;
 
+/// Temporary, while the panel's driver is under question: a frame is written
+/// into the buffer the first commit bound, and nothing more is committed. The
+/// commit after that first one ends the phone inside the display driver's
+/// blend setup (`_sde_crtc_blend_setup`); the panel scans out continuously, so
+/// a buffer written where it reads shows as it is written.
+const PLAIN_SCANOUT: bool = true;
+
 /// A present target. The device backend scans out through KMS; the host
 /// preview backend encodes PNGs. Keeping the renderer behind this trait is
 /// what lets the whole UI be built and reviewed without the phone.
@@ -864,6 +871,11 @@ pub mod kms {
             if (canvas.w, canvas.h) != (self.w, self.h) {
                 return Err(anyhow!("canvas {}x{} does not match the display {}x{}", canvas.w, canvas.h, self.w, self.h));
             }
+            // Temporary, with PLAIN_SCANOUT: the frame goes where the first
+            // commit put the planes, so it shows without another commit.
+            if PLAIN_SCANOUT {
+                self.back = 0;
+            }
             let order = self.order;
             let buf = &self.bufs[self.back];
             let pitch = buffer::Buffer::pitch(&buf.db) as usize;
@@ -880,6 +892,12 @@ pub mod kms {
                         }
                     }
                 }
+            }
+            // Temporary, with PLAIN_SCANOUT: nothing is committed, and the
+            // frame already written above is what the panel shows.
+            if PLAIN_SCANOUT {
+                self.flipping = false;
+                return Ok(());
             }
             let mut req = atomic::AtomicModeReq::new();
             for &(plane, fb_prop) in &self.planes {
