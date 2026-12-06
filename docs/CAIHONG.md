@@ -12,20 +12,41 @@
 | 构建 | `.github/workflows/build.yml` | 另加 `.github/workflows/caihong.yml` | 上游流程一个字没动，`git pull upstream` 无冲突 |
 | 宿主机依赖 | NDK + cargo-ndk | 再加 `lz4` | caihong 的 ramdisk 是 LZ4 legacy，重新编码要外部 `lz4` |
 
+## 底座版本
+
+产物的底座是原厂 recovery 分区，不是固定不变的东西。改底座等于改产物的 ramdisk。
+
+| 日期 | 哈希 | 说明 |
+|---|---|---|
+| 2026-11-14 | `4ef8e113…73f72` | ColorOS 17 初版，旧 Skyward 基于此构建 |
+| 2026-12-06 | `40ebbb55…c0a48` | ColorOS 更新后的当前版本，本分支现在用它 |
+
+换版本时在 `devices-local/caihong.stock.sha256` 里加一行，旧行保留注释。构建会强制核对，
+并在 `Check the stock recovery` 步骤里打印尺寸、头尾字段、header 版本和 ramdisk 长度。
+
+### 目前是假设、没在真机上重验的
+
+底座换代后，下面三条是从 11-14 那版继承下来的推断：
+
+1. ramdisk 仍是 LZ4 legacy（`0x184C2102`），重新编码时调宿主的 `lz4`；
+2. ramdisk 仍自带 `system/lib64/libsysutils.so` 与 `libcap.so`，所以 `[logd]` 保持留空；
+   若缺，logd 起不来且只写 kmsg，日志会整个丢；
+3. 底座里没有 `skyward/` 目录（若有，说明 dump 的是 Skyward，不能用）。
+
 ## 第一次构建前必须做
 
-原厂 recovery 镜像只有设备上有，所以先手动放一次：
+原厂 recovery 镜像只有设备上有，所以手动放一次：
 
-1. 建一个 tag 为 `stock-base` 的 release；
-2. 把原厂 recovery 分区全镜像作为附件上传（文件名任意，`*.img`）；
-3. 校对哈希，必须等于 `devices-local/caihong.stock.sha256` 里的值：
+1. 建一个 **tag 为 `stock-base`** 的 release（`gh release download` 按 tag 名解析）；
+2. 把原厂 recovery 分区全镜像作为附件上传（文件名任意，以 `.img` 结尾）；
+3. 校对哈希，必须等于 `devices-local/caihong.stock.sha256` 里的任一行：
 
 ```sh
 sha256sum coloros_recovery_a.img
-# 4ef8e11352137b35267a30646a015acc1861643b7b186eb4faf256815fe73f72
+# 当前底座：40ebbb5521af472a945a504e85877ebad6633df8baa1e8e4da9bcedf52fc0a48
 ```
 
-换过系统版本就要重新取一次，并同步改这个文件——否则构建第一步就会停在哈希校验上。
+换过系统版本就要重新取一次，并同步改这个文件。
 
 ## 构建
 

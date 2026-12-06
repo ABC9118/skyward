@@ -4,6 +4,13 @@ name: Build caihong
 # packer can read, so the stock recovery comes from a release asset instead
 # of the maker's server. Upstream's build.yml is left untouched, and
 # devices-local/ sits outside devices/, so its device list never sees this.
+#
+# What the stock base is assumed to be, carried over from the 2026-11-14 port
+# and not re-verified against the 2026-12-06 base:
+#   - the ramdisk is LZ4 legacy (0x184C2102), so the packer encodes it back
+#     with the host's own lz4
+#   - the ramdisk carries system/lib64/libsysutils.so and libcap.so, so
+#     [logd] stays empty; if either is gone, logd fails and every log is lost
 
 on:
   workflow_dispatch:
@@ -64,9 +71,8 @@ jobs:
           path: tools
       - name: Make the tools runnable
         run: chmod +x tools/skyward tools/skyward-pack
-      # caihong's stock ramdisk is LZ4 legacy (0x184C2102), and the packer
-      # encodes it back with the host's own lz4. No Xiaomi device takes this
-      # path, so the shared setup action installs none.
+      # No Xiaomi device takes the LZ4 path, so the shared setup action
+      # installs none; caihong does.
       - name: Install lz4
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends lz4
       - name: Take the stock recovery from the stock-base release
@@ -75,15 +81,41 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           mkdir -p stock
-          gh release download stock-base --pattern '*.img' --dir stock
+          if ! gh release download stock-base --pattern '*.img' --dir stock; then
+            echo "::error::No stock-base release with a .img asset. Create a release whose TAG is stock-base and upload the whole stock recovery partition (100 MiB, starts with ANDROID!, ends with AVBf)."
+            exit 1
+          fi
           ls -l stock
+      # Says what the base is before anything is built on it, so a wrong dump
+      # shows here rather than as a mystery failure later.
       - name: Check the stock recovery
         run: |
-          expected=$(cut -d' ' -f1 "devices-local/$DEVICE.stock.sha256")
-          actual=$(sha256sum stock/*.img | cut -d' ' -f1)
-          echo "expected $expected"
-          echo "actual   $actual"
-          test "$expected" = "$actual"
+          image=$(ls stock/*.img | head -n1)
+          size=$(stat -c %s "$image")
+          sha=$(sha256sum "$image" | cut -d' ' -f1)
+          echo "image        $image"
+          echo "size         $size"
+          echo "sha256       $sha"
+          echo "magic        $(head -c 8 "$image")"
+          echo "kernel_size  $(od -An -tu4 -j8  -N4 "$image")"
+          echo "ramdisk_size $(od -An -tu4 -j12 -N4 "$image")"
+          echo "header_ver   $(od -An -tu4 -j40 -N4 "$image")"
+          echo "tail         $(tail -c 4 "$image")"
+          if ! head -c 8 "$image" | grep -q 'ANDROID!'; then
+            echo "::error::$image does not start with ANDROID! — it is not a boot image"
+            exit 1
+          fi
+          if [ "$(tail -c 4 "$image")" != "AVBf" ]; then
+            echo "::error::$image does not end with AVBf — the packer needs the whole partition, not a slice"
+            exit 1
+          fi
+          if [ "$size" -ne 104857600 ]; then
+            echo "::warning::size is $size bytes, not 104857600 (100 MiB); the packer may refuse"
+          fi
+          if ! grep -v '^[[:space:]]*#' "devices-local/$DEVICE.stock.sha256" | awk '{print $1}' | grep -qx "$sha"; then
+            echo "::error::$sha is not listed in devices-local/$DEVICE.stock.sha256 — decide which build it is, then add it there"
+            exit 1
+          fi
       - name: Pack the recovery
         id: pack
         run: |
@@ -95,6 +127,7 @@ jobs:
             --mono resources/fonts/KirkMono-Regular.ttf --mono-license resources/fonts/KirkMono-OFL.txt \
             --out "out/$name.img"
           echo "name=$name" >> "$GITHUB_OUTPUT"
+          ls -l "out/$name.img"
       # The image is the whole partition, flashed as it is, and most of it is
       # the room the recovery leaves empty; it is handed out zipped.
       - name: Zip the image
