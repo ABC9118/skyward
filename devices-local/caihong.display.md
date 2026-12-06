@@ -26,4 +26,11 @@ in drawing a frame itself. The panel stays at the level the bootloader left,
 
 If that build stays up, put the three back one at a time. If it dies the same
 way, the display path is not the place to look next and the recovery is better
-used with the pages drawn on another route.
+used with the pages on another route.
+
+## What it is built on
+
+`stock-base` carries the 2026-12-06 ColorOS 17 stock recovery, `40ebbb55`, as
+`recovery.img`: one asset, 104857600 bytes, no `skyward/` tree inside. A
+Skyward build sat on that tag for a day; it is gone, and the packer never takes
+a product as a base again.
