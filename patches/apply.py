@@ -12,7 +12,6 @@ Run from the repository root. Applying it twice is a no-op.
 import pathlib
 
 UI = pathlib.Path("crates/skyward/src/ui.rs")
-WORKFLOW = pathlib.Path(".github/workflows/caihong.yml")
 
 MARK = "the slider runs to"
 
@@ -54,17 +53,9 @@ def main() -> None:
         UI.write_text(source)
         print("ui.rs: the slider falls back to max_brightness")
 
-    workflow = WORKFLOW.read_text()
-    if '- "crates/**"' in workflow:
-        print("caihong.yml: crates/** is in already")
-    else:
-        old = '    paths:\n      - "devices-local/**"\n'
-        if workflow.count(old) != 1:
-            raise SystemExit("caihong.yml has moved: its paths are not there once")
-        WORKFLOW.write_text(
-            workflow.replace(old, old + '      - "crates/**"\n')
-        )
-        print("caihong.yml: a change to the Rust code builds now")
+    # .github/workflows/caihong.yml is left alone: a push with the Actions
+    # token may not touch a workflow file, and the build's paths are widened
+    # from outside.
 
 
 if __name__ == "__main__":

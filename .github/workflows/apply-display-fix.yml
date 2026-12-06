@@ -2,9 +2,13 @@ name: Apply the display fix
 
 # One-off: lands the display fix on caihong as a real commit, so the source the
 # build reads and the image it makes are the same thing. Nothing is built here.
-# The first stage leaves a note in patches/status.txt, so a run that dies half
-# way still says it started; the last commit takes the notes with it, and with
-# itself and its helper.
+#
+# What it may not touch: a file under .github/workflows. A push made with the
+# Actions token is refused where it would change a workflow, which is why this
+# file and the build's paths are handled from outside. It also deletes only
+# patches/, so the commit keeps clear of them.
+#
+# Safe to run again: where the fix is in, it does nothing.
 
 on:
   push:
@@ -33,12 +37,16 @@ jobs:
       - name: Say it started
         run: |
           set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           if grep -q "the slider runs to" crates/skyward/src/ui.rs; then
             echo "the fix is in already"
             exit 0
           fi
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git ls-files --error-unmatch patches/status.txt >/dev/null 2>&1; then
+            echo "the note is in already"
+            exit 0
+          fi
           mkdir -p patches
           printf 'started %s\n' "$(date -u +%FT%TZ)" > patches/status.txt
           git add patches/status.txt
@@ -53,7 +61,7 @@ jobs:
             exit 0
           fi
           python3 patches/apply.py
-          git rm -q -r patches .github/workflows/apply-display-fix.yml
+          git rm -q -r patches
           git add -A
           git commit -q \
             -m "A panel without Xiaomi's brightness properties runs the slider over its whole range" \
