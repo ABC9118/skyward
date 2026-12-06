@@ -1,0 +1,57 @@
+From 5559ffddaacfa9f7942ebec628c970df348ef5bc Mon Sep 17 00:00:00 2001
+From: ABC9118 <ABC9118@users.noreply.github.com>
+Date: Sun, 6 Dec 2026 21:33:21 +0800
+Subject: [PATCH] A panel without Xiaomi's brightness properties runs the
+ slider over its whole range
+
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+The OnePlus Pad Pro's CSOT NT36532 gives none of the properties NORMAL_MAX
+lists, so normal_max() returned an error, Backlight::open() passed it on, and
+the pages ended before the first frame: the screen lit by the kernel alone,
+the process started again by init, forever.
+
+Brightness scaling is a nicety; the recovery coming up is not.
+---
+ crates/skyward/src/ui.rs | 17 ++++++++++++++++-
+ 1 file changed, 16 insertions(+), 1 deletion(-)
+
+diff --git a/crates/skyward/src/ui.rs b/crates/skyward/src/ui.rs
+index 06374c8..be0f755 100644
+--- a/crates/skyward/src/ui.rs
++++ b/crates/skyward/src/ui.rs
+@@ -111,7 +111,17 @@ impl Backlight {
+                 .parse()
+                 .with_context(|| format!("parse {name}"))
+         };
+-        let top = normal_max(read("max_brightness")?)?;
++        let max = read("max_brightness")?;
++        // The panel's normal maximum is a nicety, not a need: a panel whose
++        // node gives none of the properties in NORMAL_MAX, as every panel
++        // that is not Xiaomi's does, runs the slider over its whole range
++        // instead, and the pages still come up. Were this fatal, the recovery
++        // would end before it drew a single frame and init would start it
++        // again, forever, with only the bootloader's backlight on the screen.
++        let top = normal_max(max).unwrap_or_else(|e| {
++            let _ = skyward_sys::kmsg(&format!("backlight: {e:#}; the slider runs to {max}"));
++            max
++        });
+         let level = read("brightness")?;
+         Ok(Backlight { path: dir.join("brightness"), top, level })
+     }
+@@ -138,6 +148,11 @@ impl Backlight {
+ /// their factory tests drive the panel to, on the backlight's own scale:
+ /// the 13 Ultra's panels give that level as well, and it comes to the same
+ /// half of their range as the normal maximum they give.
++///
++/// A panel that gives none of these, as the OnePlus Pad Pro's CSOT NT36532
++/// does — it has `qcom,mdss-dsi-bl-max-level` and `qcom,mdss-brightness-max-level`
++/// and no `mi,` property at all — leaves the slider over the backlight's whole
++/// range.
+ const NORMAL_MAX: [(&str, &str); 3] = [
+     ("mi,normal-max-brightness-clone", "mi,max-brightness-clone"),
+     ("mi,max-brightness-normal", "qcom,mdss-dsi-bl-max-level"),
+-- 
+2.43.0

@@ -1,0 +1,50 @@
+name: Apply the display fix
+
+# One-off: lands patches/0001-backlight.patch on caihong as a real commit, so
+# that the source the build reads and the image it makes are the same thing.
+# Nothing is built here. The patch and this workflow go with the commit, and
+# the build workflow's paths grow "crates/**" on the way through, so that it
+# reads the fix in the same push and any later change to the Rust code.
+#
+# Safe to run again: where the fix is already in, it does nothing.
+
+on:
+  push:
+    branches: ["caihong"]
+    paths:
+      - "patches/0001-backlight.patch"
+      - ".github/workflows/apply-display-fix.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: apply-display-fix
+  cancel-in-progress: false
+
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: caihong
+          fetch-depth: 0
+
+      - name: Apply it
+        run: |
+          set -euo pipefail
+          if grep -q "the slider runs to" crates/skyward/src/ui.rs; then
+            echo "the fix is in already; nothing to do"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git am patches/0001-backlight.patch
+          sed -i 's#^      - "devices-local/\*\*"$#      - "devices-local/**"\n      - "crates/**"#' .github/workflows/caihong.yml
+          git rm -q patches/0001-backlight.patch .github/workflows/apply-display-fix.yml
+          git add -A
+          git commit --amend --no-edit
+          git log -1 --stat
+          git push origin HEAD:caihong
