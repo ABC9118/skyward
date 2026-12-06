@@ -80,7 +80,7 @@ before it is the one thing left untested.
 
 ## The hold
 
-`DIAGNOSE` in `crates/skyward/src/ui.rs` makes the pages, in their first turn,
+`DIAGNOSE` in `crates/skyward/src/ui.rs` made the pages, in their first turn,
 wait before `show` until `/skyward/run/go` exists, and say so:
 
 ```
@@ -117,6 +117,10 @@ commit, at 8.7 s, went through the same worker, lit the panel, raised the same
 harmless touch warning and stopped nothing. So the modeset, the backlight, the
 mounting and the touch are not the cause: the first page flip is.
 
+The gate also showed what a black screen looks like when it is not a fault:
+with the gate shut the panel is lit, the kernel is fine, adb is up, and nothing
+is drawn, because the pages are still waiting at `show`.
+
 ## Writing where the display reads
 
 `PLAIN_SCANOUT` in `crates/skyward-ui/src/surface.rs`, true for now, keeps the
@@ -126,12 +130,47 @@ request or committing anything. The pipeline the bootloader left active scans
 that buffer for as long as the phone runs, so pixels appear as they are written
 — one buffer, no flip, and tearing where a frame is written while it is read.
 
-That is a way to see the pages, not a way to drive a panel. The proper flip is
-still unsolved: the second commit differs from the first by four framebuffer
-ids, and it is that commit which calls `BUG()` in the blend setup. Sending the
-whole plane state with every flip, or driving the panel through DSC with a
-single plane, are the two directions left, and either wants the source this
-kernel was built from.
+It works: with the gate opened the pages are on the panel, in colour, and the
+phone stays up. So the modeset, the four planes, the DSC merge, the scanout and
+the backlight are all good; the only thing between this and a driven panel is
+the flip itself.
 
-`DIAGNOSE`, `DIAGNOSE_GATE`, `DISPLAY_NICETIES` and `PLAIN_SCANOUT` go once the
-panel is understood.
+A commit that does not touch a plane is harmless — the pages' own `rest` and
+`turn_off` go through the same commit worker without stopping anything (`dsi_panel_disable`,
+`dsi_panel_unprepare`, `display goto power off`). It is changing a plane's
+`FB_ID` that the blend setup calls `BUG()` on.
+
+## The frame the panel reports
+
+The digitizer answers along its own sides, not the display's: `/dev/input/event5`
+reports X 0..21199 and Y 0..29999, a portrait frame of 2120 by 3000, while the
+pages are scanned out three thousand wide and two thousand one hundred and
+twenty tall. Touched at the display's top left corner it said `(20579, 360)`;
+at the bottom right, `(279, 29370)`. That is the frame turned a quarter and
+mirrored once:
+
+```
+screen_x = raw_y             screen_y = 1 - raw_x
+```
+
+`[touch] rotate = 90` in `devices-local/caihong.toml` says so. `input.rs` reads
+each axis of the panel's frame from 0 to 1 first, then turns it and mirrors it,
+so `rotate` and `flip-x`/`flip-y` cover all eight ways a panel can sit. Before
+that the pages stretched raw x onto the display's width and raw y onto its
+height, so a leftward swipe arrived as a downward one — a horizontal move lies
+on the panel's vertical axis.
+
+The phone has a second input, `touchpanel_pen` on event7, which the pages do
+not take: only the first direct multitouch device becomes the panel.
+
+## The light stays on
+
+`KEEP_AWAKE` in `ui.rs` puts the screen-off choice at the last of `SCREEN_OFF`,
+the one that never goes dark. With `PLAIN_SCANOUT` nothing is committed, so the
+pages' own bedtime cannot be undone: the screen went dark a couple of minutes
+in, the backlight fell to zero, and five seconds later `turn_off` disabled the
+panel for good. `DIAGNOSE` is off as well, so the pages come up on their own
+and nothing has to be touched over adb.
+
+`DIAGNOSE`, `DIAGNOSE_GATE`, `DISPLAY_NICETIES`, `KEEP_AWAKE` and
+`PLAIN_SCANOUT` all go once the panel is understood.
