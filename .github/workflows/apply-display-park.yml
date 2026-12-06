@@ -1,0 +1,48 @@
+name: Apply the park
+
+# One-off: lands the three-minute still on caihong as a real commit, so the
+# source the build reads and the image it makes are the same thing. It then
+# asks the caihong build to run, which a push made with the Actions token
+# cannot do.
+#
+# Safe to run again: where the still is in, it does nothing but ask the build.
+
+on:
+  push:
+    branches: ["caihong"]
+    paths:
+      - "patches/park.py"
+      - ".github/workflows/apply-display-park.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: apply-display-park
+  cancel-in-progress: false
+
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: caihong
+      - name: Hold the pages back
+        run: python3 patches/park.py
+      - name: Commit it, then ask the build to run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add crates/skyward/src/main.rs
+          if git diff --cached --quiet; then
+            echo "the still is already in"
+          else
+            git commit -m "Hold the recovery still for three minutes, and print what the panel says"
+            git push origin caihong
+          fi
+          gh workflow run caihong.yml --ref caihong || echo "::warning::the build was not asked to run; a push to devices-local will build instead"
