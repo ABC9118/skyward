@@ -533,15 +533,18 @@ pub mod kms {
                 .iter()
                 .find(|m| m.mode_type().contains(ModeTypeFlags::PREFERRED))
                 .ok_or_else(|| anyhow!("the panel reports no preferred mode"))?;
-            // The fastest refresh at the preferred size, the first listed among
-            // equals: Android scrolls at it, and the 13 Ultra's touch reports
-            // come at the same 120 Hz.
+            // The refresh nearest 60 Hz at the preferred size. Android
+            // scrolls at the panel's fastest, and the 13 Ultra's touch
+            // reports come at its 120 Hz, but the fastest mode is the one
+            // the OnePlus Pad Pro's dual-DSC merge would have to be set up
+            // for, and a frame on it leaves the panel showing noise before
+            // the watchdog resets the phone. 60 Hz is the refresh the boot
+            // splash already runs in.
             let mode = *conn
                 .modes()
                 .iter()
                 .filter(|m| m.size() == preferred.size())
-                .rev()
-                .max_by_key(|m| m.vrefresh())
+                .min_by_key(|m| m.vrefresh().abs_diff(60))
                 .expect("the preferred mode itself has the preferred size");
             let (w, h) = (mode.size().0 as u32, mode.size().1 as u32);
 
@@ -644,7 +647,9 @@ pub mod kms {
             }
             let crtc_props = Props::read(&card, crtc)?;
             let blob = card.create_property_blob(&mode).context("create mode blob")?;
-            let first = card.create_property_blob(preferred).context("create mode blob")?;
+            // One mode throughout: the chosen one, not the panel's preferred,
+            // so the planes, the strips and the mode the CRTC takes agree.
+            let first = blob;
             req.add_property(conn.handle(), conn_props.handle("CRTC_ID")?, property::Value::CRTC(Some(crtc)));
             // The mode is DSC-compressed: select its DSC variant, as Android's
             // compositor does.
