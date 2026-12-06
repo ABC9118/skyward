@@ -744,7 +744,7 @@ fn adopt_installed_version(props: &std::collections::HashMap<String, String>) ->
 /// Seconds the recovery waits, still and silent, before bringing the pages up,
 /// so that the panel can be described and the kernel's log read on a live one.
 /// Zero for a recovery that gets on with it.
-const DIAGNOSE_PARK_SECS: u64 = 180;
+const DIAGNOSE_PARK_SECS: u64 = 0;
 
 /// The recovery service. Its own folder is made and its log kept there from
 /// the start, and adb comes up first so a failure later on can be

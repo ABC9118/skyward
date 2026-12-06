@@ -76,6 +76,13 @@ const REST: Duration = Duration::from_secs(5);
 /// lit at the level the bootloader left, and the frames still reach the panel.
 const DISPLAY_NICETIES: bool = false;
 
+/// While the panel's driver is under question: the pages hold before the frame
+/// they were about to draw until the shell makes `DIAGNOSE_GATE`, so the frame
+/// that may end the phone is watched as it happens. Off for a recovery that
+/// gets on with it.
+const DIAGNOSE: bool = true;
+const DIAGNOSE_GATE: &str = "/skyward/run/go";
+
 /// Where logs saved to the temporary folder go, in the recovery service's
 /// own folder, and where in internal storage the others do.
 const TMP_LOGS: &str = "/skyward/run/logs";
@@ -1632,7 +1639,23 @@ impl<'a> Pages<'a> {
             self.app.set_fastboot(running, link);
             self.port_at = Instant::now();
         }
+        // Temporary, with DIAGNOSE: the pages hold before their first frame
+        // until the shell says go, and the first frame that gets through says
+        // so.
+        if DIAGNOSE && !std::path::Path::new(DIAGNOSE_GATE).exists() {
+            skyward_sys::kmsg(&format!("diag: the pages hold for {DIAGNOSE_GATE}"))?;
+            while !std::path::Path::new(DIAGNOSE_GATE).exists() {
+                std::thread::sleep(std::time::Duration::from_millis(200));
+            }
+            skyward_sys::kmsg("diag: the gate is open")?;
+        }
         let (lit, shown) = self.show(now)?;
+        if DIAGNOSE {
+            static FIRST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+            if FIRST.swap(false, std::sync::atomic::Ordering::Relaxed) {
+                skyward_sys::kmsg("diag: the first frame is on its way")?;
+            }
+        }
         self.wait(sleeper, uevents, now, lit, shown)?;
         let now = monotonic_ms();
         for slept in sleeper.slept() {
