@@ -111,7 +111,17 @@ impl Backlight {
                 .parse()
                 .with_context(|| format!("parse {name}"))
         };
-        let top = normal_max(read("max_brightness")?)?;
+        let max = read("max_brightness")?;
+        // The panel's normal maximum is a nicety, not a need: a panel whose
+        // node gives none of the properties in NORMAL_MAX, as every panel
+        // that is not Xiaomi's does, runs the slider over its whole range
+        // instead, and the pages still come up. Were this fatal, the recovery
+        // would end before it drew a single frame and init would start it
+        // again, forever, with only the bootloader's backlight on the screen.
+        let top = normal_max(max).unwrap_or_else(|e| {
+            let _ = skyward_sys::kmsg(&format!("backlight: {e:#}; the slider runs to {max}"));
+            max
+        });
         let level = read("brightness")?;
         Ok(Backlight { path: dir.join("brightness"), top, level })
     }
@@ -138,6 +148,11 @@ impl Backlight {
 /// their factory tests drive the panel to, on the backlight's own scale:
 /// the 13 Ultra's panels give that level as well, and it comes to the same
 /// half of their range as the normal maximum they give.
+///
+/// A panel that gives none of these, as the OnePlus Pad Pro's CSOT NT36532
+/// does — it has `qcom,mdss-dsi-bl-max-level` and `qcom,mdss-brightness-max-level`
+/// and no `mi,` property at all — leaves the slider over the backlight's whole
+/// range.
 const NORMAL_MAX: [(&str, &str); 3] = [
     ("mi,normal-max-brightness-clone", "mi,max-brightness-clone"),
     ("mi,max-brightness-normal", "qcom,mdss-dsi-bl-max-level"),
