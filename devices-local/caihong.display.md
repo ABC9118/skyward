@@ -49,8 +49,36 @@ At 60 Hz the panel is in the mode the boot splash already runs in.
 
 So `crates/skyward-ui/src/surface.rs` now takes the refresh nearest 60 Hz at
 the preferred size, and keeps that one mode throughout instead of coming up in
-the panel's preferred mode and switching to another. If this build draws the
-pages, the arrangement was wrong at the fastest refresh and the work is to find
-what that one needs. If it dies the same way, the compression setup is wrong at
-every refresh, and the next step is to read the panel's own `mode_properties`
-out of the hardware rather than guess at it.
+the panel's preferred mode and switching to another. A build with that change
+(`e6572c8`) dies the same way, at 60 Hz as at 144 Hz.
+
+## What the panel and the system say, without the driver in the way
+
+The modes are `3000x2120x120vid` and six more, all the same size, `vid` being a
+video-mode panel: the DSI stream runs continuously and the panel is not told
+when to take a frame. `dumpsys display` calls the screen 2120x3000 because the
+install rotation turns it; in the kernel it is 3000 by 2120. Six `sde-crtc`s
+and one plane set drive it.
+
+`/vendor/etc/displayconfig/*.xml` is brightness maps only. The topology and the
+compression are not in it; they are in the connector's `mode_properties` blob,
+which only the driver hands out.
+
+Two things follow. The noise on the panel is `bufs[0]`, a dumb buffer that was
+mmapped and never written — the display processor accepted the arrangement well
+enough to scan it out. And `38dbe3f`, which ran the whole of
+`KmsSurface::open` and then stopped at the backlight, cycled through that same
+commit for as long as it was watched without the kernel stopping. So setting
+the mode is not what kills this phone. What comes after it is: most likely the
+first page flip waiting on a frame the display processor never reports done,
+possibly a block device call in the rest of the setup.
+
+Neither can be told apart by guessing. `DIAGNOSE_PARK_SECS` in
+`crates/skyward/src/main.rs` makes the recovery describe the panel into
+`/skyward/run/kms.txt`, then hold still for three minutes before the pages come
+up. During that stillness the shell is root on a live kernel: the description
+can be read, `dmesg` taken whole, and `dmesg -w` left running on the host, which
+keeps the moment the kernel stops even though the reset clears pstore — this
+phone's `/sys/fs/pstore` is empty.
+
+Set it back to zero once the arrangement matches the panel.
