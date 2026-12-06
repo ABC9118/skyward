@@ -34,3 +34,23 @@ used with the pages on another route.
 `recovery.img`: one asset, 104857600 bytes, no `skyward/` tree inside. A
 Skyward build sat on that tag for a day; it is gone, and the packer never takes
 a product as a base again.
+
+## The gate off, and then the mode
+
+A build with `DISPLAY_NICETIES = false` (`21f10a9`) behaves exactly like
+`807eeb2`: what reaches the panel is not the pages, it looks like noise, adb
+answers for a few seconds, then the watchdog resets the SoC into EDL. So the
+three things the gate turned off are not what kills it. Drawing a frame is.
+
+The fastest refresh is the most demanding thing to set up. Here it is 144 Hz
+through the display processor's own compression, split over two mixers, and
+`KmsSurface::open` is written from the 13 Ultra's arrangement of exactly that.
+At 60 Hz the panel is in the mode the boot splash already runs in.
+
+So `crates/skyward-ui/src/surface.rs` now takes the refresh nearest 60 Hz at
+the preferred size, and keeps that one mode throughout instead of coming up in
+the panel's preferred mode and switching to another. If this build draws the
+pages, the arrangement was wrong at the fastest refresh and the work is to find
+what that one needs. If it dies the same way, the compression setup is wrong at
+every refresh, and the next step is to read the panel's own `mode_properties`
+out of the hardware rather than guess at it.
