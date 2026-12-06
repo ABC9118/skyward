@@ -81,4 +81,8 @@ can be read, `dmesg` taken whole, and `dmesg -w` left running on the host, which
 keeps the moment the kernel stops even though the reset clears pstore — this
 phone's `/sys/fs/pstore` is empty.
 
-Set it back to zero once the arrangement matches the panel.
+`kms::report` is a function of the module beside `KmsSurface`, not a method on
+it: it opens the card itself, and the recovery calls it there, before the
+pages, so the description exists even on a start that never shows anything.
+
+Set `DIAGNOSE_PARK_SECS` back to zero once the arrangement matches the panel.
