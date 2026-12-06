@@ -70,6 +70,12 @@ const TOUCH_WAIT: Duration = Duration::from_secs(5);
 /// about as long after the screen goes off.
 const REST: Duration = Duration::from_secs(5);
 
+/// Whether the display's niceties run: the three screens kept ready for a
+/// slide, the refresh switch to the panel's fastest, and the backlight's own
+/// writes. Off while the panel's driver is suspect: the pages still come up,
+/// lit at the level the bootloader left, and the frames still reach the panel.
+const DISPLAY_NICETIES: bool = false;
+
 /// Where logs saved to the temporary folder go, in the recovery service's
 /// own folder, and where in internal storage the others do.
 const TMP_LOGS: &str = "/skyward/run/logs";
@@ -129,6 +135,9 @@ impl Backlight {
     /// Light the panel at `level` of its normal maximum, or turn it off
     /// with `None`. The file is written only when the raw level changes.
     fn show(&mut self, level: Option<f32>) -> Result<()> {
+        if !DISPLAY_NICETIES {
+            return Ok(());
+        }
         let raw = level.map_or(0, |v| ((v.clamp(0.0, 1.0) * self.top as f32).round() as u32).max(1));
         if raw != self.level {
             fs::write(&self.path, raw.to_string()).with_context(|| format!("write {}", self.path.display()))?;
@@ -1344,7 +1353,11 @@ impl<'a> Pages<'a> {
         let screen = Canvas::new(w, h);
         // A page sliding over another draws on three screens' worth of canvas
         // besides the panel's: made ready now, the first slide finds them so.
-        Canvas::keep_ready(w, h, 3);
+        // Off while the panel's driver is suspect: three screens of this one
+        // come to 76 MiB of display memory, which it may not have to spare.
+        if DISPLAY_NICETIES {
+            Canvas::keep_ready(w, h, 3);
+        }
         let readings = Readings::start(cfg)?;
         let read_at = Instant::now();
         let fastboot = first == Screen::Fastboot;
@@ -1766,8 +1779,10 @@ impl<'a> Pages<'a> {
         self.backlight.show(panel)?;
         if panel.is_some() {
             // Lit, a panel that came on again switches to its fastest
-            // refresh.
-            self.surface.speed_up()?;
+            // refresh, where the panel's driver is trusted with the switch.
+            if DISPLAY_NICETIES {
+                self.surface.speed_up()?;
+            }
             self.rested_at = None;
         } else if self.surface.is_on() {
             // With the backlight off, the panel rests, and the touch
