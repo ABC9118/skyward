@@ -1,18 +1,16 @@
 name: Apply the display fix
 
-# One-off: lands patches/0001-backlight.patch on caihong as a real commit, so
-# that the source the build reads and the image it makes are the same thing.
-# Nothing is built here. The patch and this workflow go with the commit, and
-# the build workflow's paths grow "crates/**" on the way through, so that it
-# reads the fix in the same push and any later change to the Rust code.
-#
-# Safe to run again: where the fix is already in, it does nothing.
+# One-off: lands the display fix on caihong as a real commit, so the source the
+# build reads and the image it makes are the same thing. Nothing is built here.
+# The first stage leaves a note in patches/status.txt, so a run that dies half
+# way still says it started; the last commit takes the notes with it, and with
+# itself and its helper.
 
 on:
   push:
     branches: ["caihong"]
     paths:
-      - "patches/0001-backlight.patch"
+      - "patches/apply.py"
       - ".github/workflows/apply-display-fix.yml"
   workflow_dispatch:
 
@@ -32,19 +30,34 @@ jobs:
           ref: caihong
           fetch-depth: 0
 
-      - name: Apply it
+      - name: Say it started
         run: |
           set -euo pipefail
           if grep -q "the slider runs to" crates/skyward/src/ui.rs; then
-            echo "the fix is in already; nothing to do"
+            echo "the fix is in already"
             exit 0
           fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git am patches/0001-backlight.patch
-          sed -i 's#^      - "devices-local/\*\*"$#      - "devices-local/**"\n      - "crates/**"#' .github/workflows/caihong.yml
-          git rm -q patches/0001-backlight.patch .github/workflows/apply-display-fix.yml
+          mkdir -p patches
+          printf 'started %s\n' "$(date -u +%FT%TZ)" > patches/status.txt
+          git add patches/status.txt
+          git commit -q -m "ci: where the display fix stands"
+          git push -q origin HEAD:caihong
+
+      - name: Apply it
+        run: |
+          set -euo pipefail
+          if grep -q "the slider runs to" crates/skyward/src/ui.rs; then
+            echo "the fix is in already"
+            exit 0
+          fi
+          python3 patches/apply.py
+          git rm -q -r patches .github/workflows/apply-display-fix.yml
           git add -A
-          git commit --amend --no-edit
+          git commit -q \
+            -m "A panel without Xiaomi's brightness properties runs the slider over its whole range" \
+            -m "The OnePlus Pad Pro's CSOT NT36532 gives none of the properties NORMAL_MAX lists, so normal_max() returned an error, Backlight::open() passed it on, and the pages ended before the first frame: the screen lit by the kernel alone, the process started again by init, forever." \
+            -m "Brightness scaling is a nicety; the recovery coming up is not."
+          git push -q origin HEAD:caihong
           git log -1 --stat
-          git push origin HEAD:caihong
